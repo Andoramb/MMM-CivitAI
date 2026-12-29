@@ -50,7 +50,6 @@ Module.register("MMM-CivitAI", {
 			this.sendSocketNotification("CLEAR_CACHE");
 		} else {
 			this.fetchPhoto();
-			this.scheduleUpdate();
 		}
 	},
 
@@ -132,12 +131,18 @@ Module.register("MMM-CivitAI", {
 		var mod = this;
 	
 		req.addEventListener("load", function () {
-			const civitaiData = JSON.parse(this.responseText);
-			if (this.status === 200) {
+			let civitaiData = null;
+			try {
+				civitaiData = JSON.parse(this.responseText);
+			} catch (e) {
+				// e.g. an HTML error page; handled below
+			}
+
+			if (this.status === 200 && civitaiData) {
 				mod.processPhoto(civitaiData);
-			} else if ("error" in civitaiData) {
+			} else if (civitaiData && civitaiData.error) {
 				mod.processError(
-					`The CivitAI API returned the error "${civitaiData["error"]["issues"][0]["message"]}"`
+					`The CivitAI API returned the error "${mod.getApiErrorMessage(civitaiData.error)}"`
 				);
 			} else {
 				mod.processError(`CivitAI Error: ${this.status}, ${this.statusText}`);
@@ -155,38 +160,41 @@ Module.register("MMM-CivitAI", {
 	},
 	
 
+	getApiErrorMessage: function(error) {
+		const message = error.message || String(error);
+		try {
+			// Validation errors carry a JSON list of issues inside the message
+			return JSON.parse(message)[0].message || message;
+		} catch (e) {
+			return message;
+		}
+	},
+
+	resolveMediaUrl: function(it) {
+		if (!it) return "";
+		if (it.url) return it.url;
+		if (it.imageUrl) return it.imageUrl;
+		if (it.file) return it.file;
+		if (it.images && it.images.length) {
+			if (it.images[0].url) return it.images[0].url;
+			if (it.images[0].src) return it.images[0].src;
+		}
+		return "";
+	},
+
+	isVideoItem: function(it) {
+		return /\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(this.resolveMediaUrl(it)) ||
+			Boolean(it.contentType && /video/i.test(it.contentType));
+	},
+
     processPhoto: function(civitaiData) {
-        var p = {};
-		
-		// Not needed, reserved for future update
-        //let width = this.config.imageWidth == "auto" ? window.innerWidth : this.config.imageWidth;
-        //let height = this.config.imageHeight == "auto" ? window.innerHeight : this.config.imageHeight;
-      
-        p.dark = WBColor.hsv2Rgb({h:0, s:0, v:0});
-        p.light = WBColor.hsv2Rgb({h:0, s:0, v:30});
-
 		if (civitaiData.items && civitaiData.items.length > 0) {
-			// Helper: resolve a probable media URL for an item from common fields
-			const resolveMediaUrl = (it) => {
-				if (!it) return "";
-				if (it.url) return it.url;
-				if (it.imageUrl) return it.imageUrl;
-				if (it.file) return it.file;
-				if (it.images && it.images.length) {
-					if (it.images[0].url) return it.images[0].url;
-					if (it.images[0].src) return it.images[0].src;
-				}
-				return "";
-			};
-
 			// Filter items according to the new config.type option
-			const isVideoUrl = (url) => /\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(url);
 			const filterType = (this.config.type || "imagevideo").toLowerCase();
 
 			// Build a filtered list depending on requested type
 			const filteredItems = civitaiData.items.filter(it => {
-				const url = resolveMediaUrl(it) || "";
-				const video = isVideoUrl(url) || (it.contentType && /video/i.test(it.contentType));
+				const video = this.isVideoItem(it);
 				if (filterType === "image") return !video;
 				if (filterType === "video") return video;
 				return true; // imagevideo
@@ -201,102 +209,95 @@ Module.register("MMM-CivitAI", {
 			this.filteredItems = filteredItems;
 			// Pick a random item from the filtered list
 			const randomIndex = Math.floor(Math.random() * filteredItems.length);
-			const item = filteredItems[randomIndex];
-
-			try {
-				p.authorName = item.username;
-				p.username = item.username;
-				p.meta = {
-					prompt: (item.meta && item.meta.prompt ? item.meta.prompt.replace(/<.*?>/g, '') : '') || '',
-				};
-				this.photoData = p;
-				// decide if this item is a video or image
-				const url = resolveMediaUrl(item) || "";
-				const videoRegex = /\.(mp4|webm|ogg|mov)(\?.*)?$/i;
-				const isVideo = videoRegex.test(url) || (item.contentType && /video/i.test(item.contentType));
-				this.photoData.isVideo = isVideo;
-
-				if (isVideo) {
-					// create or reuse video element
-					if (this.video === undefined || this.video === null) {
-						this.video = document.createElement("video");
-					}
-					this.video.style.opacity = this.config.backgroundOpacity;
-					// Set all attributes needed for reliable autoplay
-					this.video.setAttribute("autoplay", "");
-					this.video.setAttribute("loop", "");
-					this.video.setAttribute("muted", "");
-					this.video.setAttribute("playsinline", "");
-					this.video.muted = true; // Explicitly set muted for Safari
-					
-					this.video.onloadeddata = () => {
-						// Attempt to play the video
-						this.video.play().catch(error => {
-							console.warn("Autoplay failed:", error);
-							// Retry play on next animation frame
-							requestAnimationFrame(() => {
-								this.video.play().catch(() => {});
-							});
-						});
-						
-						this.updateDom(2000);
-						this.fetchTimer = setTimeout(() => {
-							this.fetchPhoto();
-						}, this.config.updateInterval);
-					};
-
-					this.video.crossOrigin = "Anonymous";
-					this.video.src = url;
-					this.photoElement = this.video;
-				} else {
-					if (this.img === null) {
-						this.img = document.createElement("img");
-					}
-
-					this.img.style.opacity = this.config.backgroundOpacity;
-					this.img.onload = () => {
-						if (this.config.autoDimOn) {
-							this.photoData.isLight = WBColor.isImageLight(this.img);
-						}
-						this.updateDom(2000);
-						this.fetchTimer = setTimeout(() => {
-							this.fetchPhoto();
-						}, this.config.updateInterval);
-					};
-
-					this.img.crossOrigin = "Anonymous";
-					this.img.src = url;
-					this.photoElement = this.img;
-				}
-            } catch (error) {
-                this.processError(`Error processing photo: ${error.message}`);
-            }
+			this.processFilteredItem(filteredItems[randomIndex]);
         } else {
             this.processError("No image data found in the CivitAI API response.");
         }
     },
-    
+
+	processFilteredItem: function(item) {
+		// Scheduled before loading, so a failed load doesn't stop future updates
+		this.scheduleUpdate();
+
+		try {
+			const p = {
+				dark: WBColor.hsv2Rgb({h:0, s:0, v:0}),
+				light: WBColor.hsv2Rgb({h:0, s:0, v:30}),
+				authorName: item.username,
+				username: item.username,
+				meta: {
+					prompt: (item.meta && item.meta.prompt ? item.meta.prompt.replace(/<.*?>/g, '') : '') || '',
+				},
+				isVideo: this.isVideoItem(item),
+			};
+			this.photoData = p;
+			const url = this.resolveMediaUrl(item);
+
+			if (p.isVideo) {
+				// create or reuse video element
+				if (this.video === undefined || this.video === null) {
+					this.video = document.createElement("video");
+				}
+				this.video.style.opacity = this.config.backgroundOpacity;
+				// Set all attributes needed for reliable autoplay
+				this.video.setAttribute("autoplay", "");
+				this.video.setAttribute("loop", "");
+				this.video.setAttribute("muted", "");
+				this.video.setAttribute("playsinline", "");
+				this.video.muted = true; // Explicitly set muted for Safari
+
+				this.video.onloadeddata = () => {
+					// Attempt to play the video
+					this.video.play().catch(error => {
+						console.warn("Autoplay failed:", error);
+						// Retry play on next animation frame
+						requestAnimationFrame(() => {
+							this.video.play().catch(() => {});
+						});
+					});
+
+					this.updateDom(2000);
+				};
+
+				this.video.crossOrigin = "Anonymous";
+				this.video.src = url;
+				this.photoElement = this.video;
+			} else {
+				if (this.img === null) {
+					this.img = document.createElement("img");
+				}
+
+				this.img.style.opacity = this.config.backgroundOpacity;
+				this.img.onload = () => {
+					if (this.config.autoDimOn) {
+						this.photoData.isLight = WBColor.isImageLight(this.img);
+					}
+					this.updateDom(2000);
+				};
+
+				this.img.crossOrigin = "Anonymous";
+				this.img.src = url;
+				this.photoElement = this.img;
+			}
+		} catch (error) {
+			this.processError(`Error processing photo: ${error.message}`);
+		}
+	},
+
     processError: function (errorText) {
         console.error("Error loading background photo:", errorText);
         this.photoError = errorText;
         this.updateDom();
-        this.fetchTimer = setTimeout(() => {
-            this.fetchPhoto();
-        }, this.config.updateInterval);
+        this.scheduleUpdate();
     },
 
+	// Only one refresh may be pending, otherwise timers pile up
 	scheduleUpdate: function () {
-		setInterval(() => {
-		  if (this.filteredItems && this.filteredItems.length > 0) {
-			// Pick a new random item from our cached list
-			const randomIndex = Math.floor(Math.random() * this.filteredItems.length);
-			this.processFilteredItem(this.filteredItems[randomIndex]);
-		  } else {
-			// If we don't have items cached, fetch new ones
+		clearTimeout(this.fetchTimer);
+		this.fetchTimer = setTimeout(() => {
 			this.fetchPhoto();
-		  }
 		}, this.config.updateInterval);
-	  },
+	},
 
 	suspend: function() {
 		Log.info("Suspending MMM-CivitAI...");
