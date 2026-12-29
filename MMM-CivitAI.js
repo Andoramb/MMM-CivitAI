@@ -131,12 +131,18 @@ Module.register("MMM-CivitAI", {
 		var mod = this;
 	
 		req.addEventListener("load", function () {
-			const civitaiData = JSON.parse(this.responseText);
-			if (this.status === 200) {
+			let civitaiData = null;
+			try {
+				civitaiData = JSON.parse(this.responseText);
+			} catch (e) {
+				// e.g. an HTML error page; handled below
+			}
+
+			if (this.status === 200 && civitaiData) {
 				mod.processPhoto(civitaiData);
-			} else if ("error" in civitaiData) {
+			} else if (civitaiData && civitaiData.error) {
 				mod.processError(
-					`The CivitAI API returned the error "${civitaiData["error"]["issues"][0]["message"]}"`
+					`The CivitAI API returned the error "${mod.getApiErrorMessage(civitaiData.error)}"`
 				);
 			} else {
 				mod.processError(`CivitAI Error: ${this.status}, ${this.statusText}`);
@@ -153,6 +159,16 @@ Module.register("MMM-CivitAI", {
 		req.send();
 	},
 	
+
+	getApiErrorMessage: function(error) {
+		const message = error.message || String(error);
+		try {
+			// Validation errors carry a JSON list of issues inside the message
+			return JSON.parse(message)[0].message || message;
+		} catch (e) {
+			return message;
+		}
+	},
 
 	resolveMediaUrl: function(it) {
 		if (!it) return "";
