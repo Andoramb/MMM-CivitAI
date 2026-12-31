@@ -308,6 +308,7 @@ Module.register("MMM-CivitAI", {
 	resume: function() {
 		Log.info("Waking MMM-CivitAI...");
 		clearTimeout(this.fetchTimer);
+		this.fetchPhoto();
 	},
 
 	nunjucksEnvironment: function() {
